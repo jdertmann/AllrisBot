@@ -36,6 +36,20 @@ pub enum Error {
     MissingFields,
 }
 
+fn allris_request(client: &Client, url: &Url) -> reqwest::RequestBuilder {
+    const USER_AGENT: &str = concat!(
+        env!("CARGO_PKG_NAME"),
+        "/",
+        env!("CARGO_PKG_VERSION"),
+        " (+",
+        env!("CARGO_PKG_REPOSITORY"),
+        ")"
+    );
+    client
+        .get(url.clone())
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
+}
+
 /// HTTP request with a few retries on failure
 async fn http_request<T>(
     client: &Client,
@@ -44,7 +58,13 @@ async fn http_request<T>(
 ) -> reqwest::Result<T> {
     log::info!("Retrieving {url} ...");
 
-    let action = || async { f(client.get(url.clone()).send().await?.error_for_status()?).await };
+    let action = || async {
+        let response = allris_request(client, url)
+            .send()
+            .await?
+            .error_for_status()?;
+        f(response).await
+    };
     let retry_strategy = ExponentialBackoff::from_millis(20).take(3);
     let retry_condition =
         |e: &reqwest::Error| !matches!(e.status(), Some(status) if !status.is_server_error());
@@ -336,5 +356,26 @@ pub async fn scraper(allris_url: AllrisUrl, update_interval: Duration, db: redis
             Ok(()) => log::info!("Update finished!"),
             Err(e) => log::error!("Update failed: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_identify_the_bot() {
+        let url = Url::parse("https://example.org/oparl/").unwrap();
+        let request = allris_request(&Client::new(), &url).build().unwrap();
+        let agent = request.headers().get(reqwest::header::USER_AGENT).unwrap();
+        assert_eq!(
+            agent.to_str().unwrap(),
+            format!(
+                "{}/{} (+{})",
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                env!("CARGO_PKG_REPOSITORY")
+            )
+        );
     }
 }
